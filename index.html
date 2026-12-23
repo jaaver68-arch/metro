@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Metro AR</title>
+<style>
+  body { margin:0; font-family:system-ui,sans-serif; background:#12333a; color:#fff; }
+  #ui { position:fixed; inset:0; display:flex; flex-direction:column; justify-content:space-between; align-items:center; padding:48px 16px 32px; box-sizing:border-box; }
+  svg { position:fixed; inset:0; width:100%; height:100%; pointer-events:none; }
+  #testo { font-size:2.4rem; font-weight:700; text-align:center; text-shadow:0 1px 6px #000; margin:0; z-index:1; }
+  #msg { text-align:center; text-shadow:0 1px 4px #000; z-index:1; }
+  button { font-size:1.1rem; padding:16px 24px; border:0; border-radius:12px; background:#ffd23f; color:#111; font-weight:700; margin:4px; z-index:1; }
+</style>
+</head>
+<body>
+<div id="ui">
+  <svg>
+    <line id="linea" stroke="#ffd23f" stroke-width="4" visibility="hidden"/>
+    <circle id="inizio" r="8" fill="#ffd23f" visibility="hidden"/>
+    <circle id="mirino" r="14" fill="none" stroke="#fff" stroke-width="3" visibility="hidden"/>
+  </svg>
+  <p id="testo">Metro AR</p>
+  <div id="msg">Premi Avvia e consenti l’uso della fotocamera.</div>
+  <div>
+    <button id="avvia">Avvia</button>
+    <button id="punto" hidden>Fissa punto</button>
+    <button id="azzera" hidden>Azzera</button>
+  </div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+let mira = null, a = null, b = null;
+
+const formato = m => m < 1 ? (m * 100).toFixed(1) + ' cm' : m.toFixed(2) + ' m';
+
+// Converte un punto 3D in coordinate dello schermo
+function proietta(p, view) {
+  const mul = (M, v) => [0,1,2,3].map(r => M[r]*v[0] + M[r+4]*v[1] + M[r+8]*v[2] + M[r+12]*v[3]);
+  const c = mul(view.projectionMatrix, mul(view.transform.inverse.matrix, [p.x, p.y, p.z, 1]));
+  if (c[3] <= 0) return null;
+  return { x: (c[0]/c[3] + 1) / 2 * innerWidth, y: (1 - c[1]/c[3]) / 2 * innerHeight };
+}
+
+function mostra(el, attr) {
+  el.setAttribute('visibility', attr ? 'visible' : 'hidden');
+  for (const k in attr) el.setAttribute(k, attr[k]);
+}
+
+async function avvia() {
+  if (!navigator.xr || !(await navigator.xr.isSessionSupported('immersive-ar'))) {
+    $('msg').textContent = 'Realtà aumentata non disponibile. Apri la pagina con Chrome, tramite un indirizzo https.';
+    return;
+  }
+  const session = await navigator.xr.requestSession('immersive-ar', {
+    requiredFeatures: ['hit-test', 'dom-overlay'],
+    domOverlay: { root: $('ui') }
+  });
+  const gl = document.createElement('canvas').getContext('webgl', { xrCompatible: true });
+  await gl.makeXRCompatible();
+  session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
+  const locale = await session.requestReferenceSpace('local');
+  const viewer = await session.requestReferenceSpace('viewer');
+  const sorgente = await session.requestHitTestSource({ space: viewer });
+
+  $('avvia').hidden = true;
+  $('punto').hidden = $('azzera').hidden = false;
+
+  session.addEventListener('end', () => location.reload());
+
+  session.requestAnimationFrame(function ciclo(t, frame) {
+    session.requestAnimationFrame(ciclo);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, session.renderState.baseLayer.framebuffer);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+
+    const pose = frame.getViewerPose(locale);
+    const hit = frame.getHitTestResults(sorgente)[0];
+    const hp = hit && hit.getPose(locale);
+    mira = hp ? hp.transform.position : null;
+    if (!pose) return;
+
+    const view = pose.views[0];
+    const fine = b || mira;
+    const pa = a && proietta(a, view);
+    const pf = fine && proietta(fine, view);
+    const pm = mira && proietta(mira, view);
+
+    mostra($('mirino'), pm && { cx: pm.x, cy: pm.y });
+    mostra($('inizio'), pa && { cx: pa.x, cy: pa.y });
+    mostra($('linea'), pa && pf && { x1: pa.x, y1: pa.y, x2: pf.x, y2: pf.y });
+
+    if (a && fine) $('testo').textContent = formato(Math.hypot(fine.x - a.x, fine.y - a.y, fine.z - a.z));
+    else if (!a) $('testo').textContent = '';
+    $('msg').textContent = !mira ? 'Muovi lentamente il telefono per trovare una superficie.'
+      : !a ? 'Punta l’inizio e premi Fissa punto.'
+      : !b ? 'Spostati sulla fine e premi Fissa punto.'
+      : 'Misura fissata.';
+  });
+}
+
+$('avvia').onclick = () => avvia().catch(e => $('msg').textContent = 'Errore: ' + e.message);
+$('punto').onclick = () => {
+  if (!mira) return;
+  const p = { x: mira.x, y: mira.y, z: mira.z };
+  if (!a || b) { a = p; b = null; } else b = p;
+};
+$('azzera').onclick = () => { a = b = null; };
+</script>
+</body>
+</html>
